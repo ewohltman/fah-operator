@@ -57,7 +57,7 @@ spec:
           # the digest is what actually pins the image. Update with the digest
           # printed by the `images.yml` publish workflow (or:
           # `docker buildx imagetools inspect ghcr.io/ewohltman/fah-operator:main`).
-          image: ghcr.io/ewohltman/fah-operator:main@sha256:6e05e16dfa1b4685042f5538e6802c990ca3d61c8269b93dbb3a240937521c73
+          image: ghcr.io/ewohltman/fah-operator:main@sha256:07077da4ddf1e1d522c328c6e483c3e62a2a42fb4efae99cd3137222c9803363
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME
