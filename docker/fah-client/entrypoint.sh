@@ -69,7 +69,7 @@ echo "fah-operator: wrote ${DATA_DIR}/config.xml for machine '${FAH_MACHINE}' (u
 # the background so fah-client below stays PID 1 and handles signals itself.
 (
   for _ in $(seq 1 60); do
-    if out="$(perl /usr/local/bin/fold.pl 2>&1)"; then
+    if out="$(timeout 10 perl /usr/local/bin/fold.pl 2>&1)"; then
       echo "fah-operator: ${out}"
       exit 0
     fi

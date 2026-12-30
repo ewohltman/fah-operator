@@ -11,7 +11,7 @@ use kube::Client;
 use kube_leader_election::{LeaseLock, LeaseLockParams, LeaseLockResult};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{oneshot, watch};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::controller;
@@ -26,11 +26,20 @@ const LEASE_TTL: Duration = Duration::from_secs(15);
 /// How often the leader renews the lease (well under [`LEASE_TTL`]).
 const RENEW_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Consecutive renewal errors tolerated before stepping down. At
-/// [`RENEW_INTERVAL`] apart this stays within [`LEASE_TTL`], so a transient API
-/// blip does not cause leadership thrashing while still releasing the lease
-/// before it can expire and be taken by another replica.
+/// Upper bound on one lease operation. kube sets no read timeout, so without
+/// this a stalled connection would block renewal long past [`LEASE_TTL`].
+const LEASE_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Consecutive renewal errors tolerated before stepping down, so a transient API
+/// blip does not cause leadership thrashing.
 const MAX_CONSECUTIVE_RENEW_FAILURES: u32 = 2;
+
+// Give up leadership before the lease can expire and be taken by another replica.
+const _: () = assert!(
+    (RENEW_INTERVAL.as_secs() + LEASE_CALL_TIMEOUT.as_secs())
+        * MAX_CONSECUTIVE_RENEW_FAILURES as u64
+        <= LEASE_TTL.as_secs()
+);
 
 fn params(holder_id: &str) -> LeaseLockParams {
     LeaseLockParams {
@@ -43,9 +52,9 @@ fn params(holder_id: &str) -> LeaseLockParams {
 /// Attempt to acquire or renew the lease once, returning whether we hold it.
 async fn try_acquire(client: &Client, namespace: &str, holder_id: &str) -> Result<bool> {
     let lock = LeaseLock::new(client.clone(), namespace, params(holder_id));
-    let result = lock
-        .try_acquire_or_renew()
+    let result = timeout(LEASE_CALL_TIMEOUT, lock.try_acquire_or_renew())
         .await
+        .map_err(|e| Error::LeaderElection(e.to_string()))?
         .map_err(|e| Error::LeaderElection(e.to_string()))?;
     Ok(matches!(result, LeaseLockResult::Acquired(_)))
 }
@@ -126,11 +135,12 @@ async fn terminated(term: &mut watch::Receiver<bool>) {
 /// instead of waiting out [`LEASE_TTL`].
 async fn step_down(client: &Client, namespace: &str, holder_id: &str) {
     let lock = LeaseLock::new(client.clone(), namespace, params(holder_id));
-    match lock.step_down().await {
-        Ok(()) => info!("released leadership lease"),
-        Err(err) => {
+    match timeout(LEASE_CALL_TIMEOUT, lock.step_down()).await {
+        Ok(Ok(())) => info!("released leadership lease"),
+        Ok(Err(err)) => {
             warn!(error = %err, "failed to release leadership lease; standbys must wait for expiry");
         }
+        Err(_) => warn!("timed out releasing leadership lease; standbys must wait for expiry"),
     }
 }
 
@@ -191,5 +201,20 @@ pub async fn run(client: Client, namespace: String, holder_id: String) -> Result
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::tests::unresponsive_client;
+
+    #[tokio::test(start_paused = true)]
+    async fn lease_calls_fail_fast_when_the_api_server_stalls() {
+        let (_listener, client) = unresponsive_client();
+        let result = timeout(LEASE_TTL, try_acquire(&client, "ns", "me"))
+            .await
+            .expect("a stalled lease call must not outlive the lease TTL");
+        assert!(result.is_err());
     }
 }

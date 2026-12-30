@@ -17,7 +17,8 @@ use kube::api::ObjectMeta;
 use crate::crd::{FoldingAtHome, SecretOrValue};
 use crate::error::{Error, Result};
 
-/// Default Folding@Home client image used when the spec omits one.
+/// Client image used when neither `spec.image` nor the operator's
+/// `FAH_CLIENT_IMAGE` environment variable is set.
 pub const DEFAULT_IMAGE: &str = "ghcr.io/ewohltman/fah-client:latest";
 
 /// Container port the Folding@Home web control listens on.
@@ -247,8 +248,9 @@ fn data_path(cr: &FoldingAtHome, name: &str) -> String {
     format!("/var/lib/fah-operator/{namespace}-{name}")
 }
 
-/// Build the DaemonSet that runs one client pod per node.
-pub fn daemon_set(cr: &FoldingAtHome) -> Result<DaemonSet> {
+/// Build the DaemonSet that runs one client pod per node, using `default_image`
+/// when the spec does not name one.
+pub fn daemon_set(cr: &FoldingAtHome, default_image: &str) -> Result<DaemonSet> {
     let name = child_name(cr)?;
     let labels = labels(&name);
     let spec = &cr.spec;
@@ -256,7 +258,7 @@ pub fn daemon_set(cr: &FoldingAtHome) -> Result<DaemonSet> {
     let image = spec
         .image
         .clone()
-        .unwrap_or_else(|| DEFAULT_IMAGE.to_string());
+        .unwrap_or_else(|| default_image.to_string());
     let persistence = spec
         .persist_data
         .then(|| persistence(data_path(cr, &name), &image));
@@ -303,7 +305,7 @@ pub fn daemon_set(cr: &FoldingAtHome) -> Result<DaemonSet> {
             owner_references: Some(vec![owner_reference(cr)?]),
             ..Default::default()
         },
-        spec: Some(DaemonSetSpec {
+        spec: DaemonSetSpec {
             selector: LabelSelector {
                 match_labels: Some(labels.clone()),
                 ..Default::default()
@@ -316,7 +318,7 @@ pub fn daemon_set(cr: &FoldingAtHome) -> Result<DaemonSet> {
                 spec: Some(pod_spec),
             },
             ..Default::default()
-        }),
+        },
         ..Default::default()
     })
 }
@@ -335,7 +337,7 @@ mod tests {
 
     #[test]
     fn daemon_set_has_owner_reference_and_labels() {
-        let ds = daemon_set(&sample(FoldingAtHomeSpec::default())).unwrap();
+        let ds = daemon_set(&sample(FoldingAtHomeSpec::default()), DEFAULT_IMAGE).unwrap();
         let owners = ds.metadata.owner_references.unwrap();
         assert_eq!(owners.len(), 1);
         assert_eq!(owners[0].name, "sample");
@@ -359,7 +361,7 @@ mod tests {
         // k8s-openapi Serialize impls emit them, so the applied JSON must too.
         let cr = sample(FoldingAtHomeSpec::default());
 
-        let ds = serde_json::to_value(daemon_set(&cr).unwrap()).unwrap();
+        let ds = serde_json::to_value(daemon_set(&cr, DEFAULT_IMAGE).unwrap()).unwrap();
         assert_eq!(ds["apiVersion"], "apps/v1");
         assert_eq!(ds["kind"], "DaemonSet");
 
@@ -376,8 +378,8 @@ mod tests {
             power: PowerLevel::Light,
             ..Default::default()
         };
-        let ds = daemon_set(&sample(spec)).unwrap();
-        let env = ds.spec.unwrap().template.spec.unwrap().containers[0]
+        let ds = daemon_set(&sample(spec), DEFAULT_IMAGE).unwrap();
+        let env = ds.spec.template.spec.unwrap().containers[0]
             .env
             .clone()
             .unwrap();
@@ -394,8 +396,8 @@ mod tests {
 
     #[test]
     fn gpu_disabled_has_no_gpu_request() {
-        let ds = daemon_set(&sample(FoldingAtHomeSpec::default())).unwrap();
-        let resources = ds.spec.unwrap().template.spec.unwrap().containers[0]
+        let ds = daemon_set(&sample(FoldingAtHomeSpec::default()), DEFAULT_IMAGE).unwrap();
+        let resources = ds.spec.template.spec.unwrap().containers[0]
             .resources
             .clone();
         assert!(resources.is_none());
@@ -407,8 +409,8 @@ mod tests {
             enable_gpu: true,
             ..Default::default()
         };
-        let ds = daemon_set(&sample(spec)).unwrap();
-        let limits = ds.spec.unwrap().template.spec.unwrap().containers[0]
+        let ds = daemon_set(&sample(spec), DEFAULT_IMAGE).unwrap();
+        let limits = ds.spec.template.spec.unwrap().containers[0]
             .resources
             .clone()
             .unwrap()
@@ -416,12 +418,15 @@ mod tests {
             .unwrap();
         assert_eq!(limits.get(GPU_RESOURCE), Some(&Quantity("1".to_string())));
 
-        let env = daemon_set(&sample(FoldingAtHomeSpec {
-            enable_gpu: true,
-            ..Default::default()
-        }))
+        let env = daemon_set(
+            &sample(FoldingAtHomeSpec {
+                enable_gpu: true,
+                ..Default::default()
+            }),
+            DEFAULT_IMAGE,
+        )
         .unwrap();
-        let env = env.spec.unwrap().template.spec.unwrap().containers[0]
+        let env = env.spec.template.spec.unwrap().containers[0]
             .env
             .clone()
             .unwrap();
@@ -433,8 +438,8 @@ mod tests {
 
     #[test]
     fn no_persistence_by_default() {
-        let ds = daemon_set(&sample(FoldingAtHomeSpec::default())).unwrap();
-        let pod = ds.spec.unwrap().template.spec.unwrap();
+        let ds = daemon_set(&sample(FoldingAtHomeSpec::default()), DEFAULT_IMAGE).unwrap();
+        let pod = ds.spec.template.spec.unwrap();
         assert!(pod.volumes.is_none());
         assert!(pod.init_containers.is_none());
         assert!(pod.containers[0].volume_mounts.is_none());
@@ -446,8 +451,8 @@ mod tests {
             persist_data: true,
             ..Default::default()
         };
-        let ds = daemon_set(&sample(spec)).unwrap();
-        let pod = ds.spec.unwrap().template.spec.unwrap();
+        let ds = daemon_set(&sample(spec), DEFAULT_IMAGE).unwrap();
+        let pod = ds.spec.template.spec.unwrap();
 
         // hostPath volume at the operator-derived, namespaced node path (never
         // user-supplied) so the root chown cannot target a sensitive directory.
@@ -478,6 +483,23 @@ mod tests {
     }
 
     #[test]
+    fn spec_image_overrides_the_default_image() {
+        let image = |spec| {
+            let ds = daemon_set(&sample(spec), "pinned@sha256:abc").unwrap();
+            ds.spec.template.spec.unwrap().containers[0].image.clone()
+        };
+        assert_eq!(
+            image(FoldingAtHomeSpec::default()).as_deref(),
+            Some("pinned@sha256:abc")
+        );
+        let custom = FoldingAtHomeSpec {
+            image: Some("custom:1".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(image(custom).as_deref(), Some("custom:1"));
+    }
+
+    #[test]
     fn secret_ref_becomes_env_value_from() {
         use k8s_openapi::api::core::v1::SecretKeySelector;
         let spec = FoldingAtHomeSpec {
@@ -491,8 +513,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        let ds = daemon_set(&sample(spec)).unwrap();
-        let env = ds.spec.unwrap().template.spec.unwrap().containers[0]
+        let ds = daemon_set(&sample(spec), DEFAULT_IMAGE).unwrap();
+        let env = ds.spec.template.spec.unwrap().containers[0]
             .env
             .clone()
             .unwrap();

@@ -5,7 +5,6 @@ metadata:
 spec:
   group: fah.ewohltman.github.io
   names:
-    categories: []
     kind: FoldingAtHome
     plural: foldingathomes
     shortNames:
