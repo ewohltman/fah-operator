@@ -67,9 +67,10 @@ a generated file, do not hand-edit it.
   On SIGTERM/SIGINT the leader stops the controller and **releases the Lease**
   (`step_down`) so a standby takes over in ~one renew interval instead of the TTL.
 - **Bounded shutdown.** `controller::run` returns at most `DRAIN_TIMEOUT` after
-  shutdown is requested, and every lease call has `LEASE_CALL_TIMEOUT`. kube-runtime
-  alone hangs if shutdown arrives before the initial list completes, which used to
-  wedge a replica permanently. Keep every await in `leader::run` bounded.
+  shutdown is requested, and every lease call has `LEASE_CALL_TIMEOUT`, so a stalled
+  API call cannot keep a replica from re-contending. (kube-runtime before 5.3.0 also
+  hung if shutdown arrived before the initial list completed, which used to wedge a
+  replica permanently.) Keep every await in `leader::run` bounded.
 - **Client image.** `spec.image` wins, then the operator's `FAH_CLIENT_IMAGE` env
   (pinned by digest in `deploy/operator.yaml`), then `resources::DEFAULT_IMAGE`.
 - **GPU** is opt-in (`spec.enableGPU`): it adds an `nvidia.com/gpu` limit and sets

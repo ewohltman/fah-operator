@@ -79,8 +79,8 @@ where
             }
         });
 
-    // kube-runtime never finishes draining if shutdown arrives before the initial
-    // list completes, which would leave this replica unable to lead ever again.
+    // Draining waits for in-flight reconciles, so a stalled API call would keep
+    // this replica from contending for the lease again.
     tokio::select! {
         () = controller => {}
         () = shutdown.then(|()| sleep(DRAIN_TIMEOUT)) => {
