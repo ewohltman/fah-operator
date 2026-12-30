@@ -98,6 +98,7 @@ flowchart TD
 | `passkey`      | value or secretKeyRef     | —                          | Passkey that bonuses work to your account.          |
 | `accountToken` | value or secretKeyRef     | —                          | Folding@Home v8 account token.                      |
 | `resources`    | ResourceRequirements      | —                          | CPU/memory requests & limits per pod.               |
+| `persistData`  | bool                      | `false`                    | Keep client data on each node across restarts.      |
 | `nodeSelector` | map                       | —                          | Restrict which nodes run a client pod.              |
 | `tolerations`  | []Toleration              | —                          | Allow scheduling onto tainted nodes.                |
 | `affinity`     | Affinity                  | —                          | Pod affinity/anti-affinity rules.                   |
@@ -154,7 +155,8 @@ GitHub Actions workflows live in [`.github/workflows/`](./.github/workflows):
   `deploy/crd.yaml` is in sync with `src/crd.rs`, and a no-push Docker build of
   both images.
 - **Publish images** (`images.yml`) — on push to `main` / `v*` tags: builds and
-  pushes the operator and client images to GHCR.
+  pushes the operator and client images to GHCR, then pins both digests in
+  `deploy/operator.yaml` so ArgoCD rolls them out.
 - **Claude Code Review** (`claude-code-review.yml`) — automatically reviews every
   pull request.
 - **Claude Code** (`claude.yml`) — responds to `@claude` mentions in issues and

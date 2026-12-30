@@ -66,6 +66,12 @@ a generated file, do not hand-edit it.
   and namespace come from the `POD_NAME` / `POD_NAMESPACE` downward-API env vars.
   On SIGTERM/SIGINT the leader stops the controller and **releases the Lease**
   (`step_down`) so a standby takes over in ~one renew interval instead of the TTL.
+- **Bounded shutdown.** `controller::run` returns at most `DRAIN_TIMEOUT` after
+  shutdown is requested, and every lease call has `LEASE_CALL_TIMEOUT`. kube-runtime
+  alone hangs if shutdown arrives before the initial list completes, which used to
+  wedge a replica permanently. Keep every await in `leader::run` bounded.
+- **Client image.** `spec.image` wins, then the operator's `FAH_CLIENT_IMAGE` env
+  (pinned by digest in `deploy/operator.yaml`), then `resources::DEFAULT_IMAGE`.
 - **GPU** is opt-in (`spec.enableGPU`): it adds an `nvidia.com/gpu` limit and sets
   `ENABLE_GPU=true`. CPU folding is the default.
 - **Secrets.** `passkey` and `accountToken` accept either an inline `value` or a
@@ -74,8 +80,8 @@ a generated file, do not hand-edit it.
 
 ## Version notes
 
-- `kube` 4.x, `k8s-openapi` 0.28 with the `latest` + `schemars` features. Note that
-  k8s-openapi 0.28 uses **jiff** (not chrono) for `Time`, and its `schemars` feature
+- `kube` 5.x, `k8s-openapi` 0.29 with the `latest` + `schemars` features. Note that
+  k8s-openapi 0.29 uses **jiff** (not chrono) for `Time`, and its `schemars` feature
   enables schemars **v1** (matching kube-derive).
 - Rust edition 2024.
 
@@ -87,7 +93,7 @@ Workflows are in `.github/workflows/`:
   and a CRD drift check (`crdgen` vs `deploy/crd.yaml`) on pushes/PRs to `main`
   and `develop`. Run these locally before pushing to avoid CI failures.
 - `images.yml` — builds and pushes the operator/client images to GHCR on `main`
-  and `v*` tags.
+  and `v*` tags; on `main` it then pins both digests in `deploy/operator.yaml`.
 - `claude-code-review.yml` — auto-reviews pull requests.
 - `claude.yml` — responds to `@claude` mentions in issues and pull requests.
 

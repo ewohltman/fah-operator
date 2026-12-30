@@ -4,6 +4,7 @@
 //! Lease-based leader election so multiple replicas can run for high availability.
 
 use std::env;
+use std::io::{IsTerminal, stdout};
 
 use fah_operator::error::Result;
 use fah_operator::leader;
@@ -15,8 +16,12 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            // Every standby logs the current holder at INFO on each poll, which
+            // rotates useful logs away; `leader` already logs the transitions.
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,kube_leader_election=warn")),
         )
+        .with_ansi(stdout().is_terminal())
         .init();
 
     let client = Client::try_default().await?;

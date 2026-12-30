@@ -1,9 +1,10 @@
 //! The reconcile loop: given a [`FoldingAtHome`], make the cluster match it.
 
+use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::{Future, StreamExt};
+use futures::{Future, FutureExt, StreamExt};
 use k8s_openapi::api::apps::v1::DaemonSet;
 use k8s_openapi::api::core::v1::ServiceAccount;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
@@ -13,6 +14,7 @@ use kube::runtime::controller::Action;
 use kube::runtime::watcher::Config;
 use kube::{Client, Resource, ResourceExt};
 use serde_json::json;
+use tokio::time::sleep;
 use tracing::{error, info, warn};
 
 use crate::crd::{FoldingAtHome, FoldingAtHomeStatus};
@@ -23,6 +25,8 @@ use crate::{MANAGER, resources};
 pub struct Context {
     /// Client used to read and apply resources.
     pub client: Client,
+    /// Client image used when a `FoldingAtHome` does not set `spec.image`.
+    pub default_image: String,
 }
 
 /// How often a healthy resource is re-reconciled even without changes.
@@ -31,15 +35,24 @@ const RESYNC: Duration = Duration::from_secs(300);
 /// Backoff applied after a failed reconcile.
 const ERROR_REQUEUE: Duration = Duration::from_secs(30);
 
-/// Run the controller until `shutdown` resolves (used for leadership loss).
+/// How long in-flight reconciles get to finish once shutdown is requested.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Run the controller until `shutdown` resolves (leadership loss or termination),
+/// returning at most [`DRAIN_TIMEOUT`] later.
 pub async fn run<S>(client: Client, shutdown: S)
 where
-    S: Future<Output = ()> + Send + Sync + 'static,
+    S: Future<Output = ()> + Send + 'static,
 {
     let foldingathomes: Api<FoldingAtHome> = Api::all(client.clone());
     let daemon_sets: Api<DaemonSet> = Api::all(client.clone());
     let service_accounts: Api<ServiceAccount> = Api::all(client.clone());
-    let context = Arc::new(Context { client });
+    let context = Arc::new(Context {
+        client,
+        default_image: env::var("FAH_CLIENT_IMAGE")
+            .unwrap_or_else(|_| resources::DEFAULT_IMAGE.to_string()),
+    });
+    let shutdown = shutdown.shared();
 
     // `any_semantic` lets relists be served from the apiserver watch cache
     // instead of forcing quorum reads from etcd; staleness is bounded by the
@@ -54,18 +67,26 @@ where
         .labels(&format!("app.kubernetes.io/managed-by={MANAGER}"))
         .any_semantic();
 
-    Controller::new(foldingathomes, crs)
+    let controller = Controller::new(foldingathomes, crs)
         .owns(daemon_sets, managed.clone())
         .owns(service_accounts, managed)
-        .graceful_shutdown_on(shutdown)
+        .graceful_shutdown_on(shutdown.clone())
         .run(reconcile, error_policy, context)
         .for_each(|result| async move {
             match result {
                 Ok((obj, _action)) => info!(name = %obj.name, "reconciled"),
                 Err(err) => warn!(error = %err, "reconcile queue error"),
             }
-        })
-        .await;
+        });
+
+    // kube-runtime never finishes draining if shutdown arrives before the initial
+    // list completes, which would leave this replica unable to lead ever again.
+    tokio::select! {
+        () = controller => {}
+        () = shutdown.then(|()| sleep(DRAIN_TIMEOUT)) => {
+            warn!("controller did not drain in time; abandoning it");
+        }
+    }
 }
 
 /// Bring the cluster in line with a single `FoldingAtHome`.
@@ -77,7 +98,7 @@ async fn reconcile(cr: Arc<FoldingAtHome>, ctx: Arc<Context>) -> Result<Action> 
     info!(%namespace, %name, "reconciling FoldingAtHome");
 
     let service_account = resources::service_account(&cr)?;
-    let daemon_set = resources::daemon_set(&cr)?;
+    let daemon_set = resources::daemon_set(&cr, &ctx.default_image)?;
 
     let sa_api: Api<ServiceAccount> = Api::namespaced(ctx.client.clone(), &namespace);
     let ds_api: Api<DaemonSet> = Api::namespaced(ctx.client.clone(), &namespace);
@@ -186,11 +207,30 @@ fn error_policy(cr: Arc<FoldingAtHome>, error: &Error, _ctx: Arc<Context>) -> Ac
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::crd::FoldingAtHomeSpec;
     use k8s_openapi::api::apps::v1::DaemonSetStatus;
     use k8s_openapi::jiff::Timestamp;
+    use std::net::TcpListener;
+    use tokio::time::timeout;
+
+    /// A client for an API server that accepts connections but never answers.
+    /// Keep the listener alive for as long as the client is in use.
+    pub(crate) fn unresponsive_client() -> (TcpListener, Client) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let config = kube::Config::new(url.parse().unwrap());
+        (listener, Client::try_from(config).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_returns_when_shut_down_before_the_initial_list_completes() {
+        let (_listener, client) = unresponsive_client();
+        timeout(Duration::from_secs(60), run(client, async {}))
+            .await
+            .expect("controller must stop instead of wedging the replica");
+    }
 
     fn sample_cr() -> FoldingAtHome {
         let mut cr = FoldingAtHome::new("sample", FoldingAtHomeSpec::default());

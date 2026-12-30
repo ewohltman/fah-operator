@@ -21,21 +21,22 @@ metadata:
     app.kubernetes.io/name: fah-operator
     app.kubernetes.io/component: operator
 rules:
-  # Watch and update the custom resource + its status.
+  # Watch the custom resource and write its status.
   - apiGroups: ["fah.ewohltman.github.io"]
     resources: ["foldingathomes"]
-    verbs: ["get", "list", "watch", "update", "patch"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["fah.ewohltman.github.io"]
     resources: ["foldingathomes/status"]
-    verbs: ["get", "update", "patch"]
-  # Manage the DaemonSets that run the client pods.
+    verbs: ["patch"]
+  # Server-side apply the DaemonSets that run the client pods. Deletion is left
+  # to Kubernetes garbage collection via owner references.
   - apiGroups: ["apps"]
     resources: ["daemonsets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Manage the ServiceAccount the client pods run as.
+    verbs: ["get", "list", "watch", "create", "patch"]
+  # Server-side apply the ServiceAccount the client pods run as.
   - apiGroups: [""]
     resources: ["serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -65,7 +66,7 @@ metadata:
 rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

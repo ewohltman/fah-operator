@@ -14,10 +14,7 @@ jobs:
     name: Build & push ${{ matrix.name }}
     runs-on: ubuntu-latest
     permissions:
-      # `contents: write` lets the operator leg commit the pinned digest back to
-      # deploy/operator.yaml (see the final step). The push uses GITHUB_TOKEN,
-      # whose pushes do not re-trigger workflows, so there is no build loop.
-      contents: write
+      contents: read
       packages: write
     strategy:
       fail-fast: false
@@ -55,7 +52,6 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build & push
-        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -67,27 +63,39 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
 
-      # Keep deploy/operator.yaml pinned to the image just published, so ArgoCD
-      # (which syncs deploy/ from main) rolls out every new operator build
-      # deterministically. Runs only for the operator image on a push to main.
-      - name: Pin operator digest in deploy/operator.yaml
-        if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          matrix.name == 'fah-operator'
+  # Keep deploy/operator.yaml pinned to the images just published, so ArgoCD
+  # (which syncs deploy/ from main) rolls out every new operator and client build
+  # deterministically. The push uses GITHUB_TOKEN, whose pushes do not re-trigger
+  # workflows, so there is no build loop.
+  # shortcut: operator-only releases also restart clients (the digest changes on
+  # every build); pin the client only when docker/fah-client changed if that hurts.
+  pin-digests:
+    name: Pin digests in deploy/operator.yaml
+    needs: build-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pin and push
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          new="ghcr.io/${OWNER}/fah-operator:main@${DIGEST}"
-          sed -i -E "s#^(\s*image: )ghcr\.io/${OWNER}/fah-operator[^[:space:]]*#\1${new}#" deploy/operator.yaml
+          for name in fah-operator fah-client; do
+            image="ghcr.io/${OWNER}/${name}"
+            digest="$(docker buildx imagetools inspect "${image}:sha-${GITHUB_SHA::7}" --format '{{.Manifest.Digest}}')"
+            [[ "${digest}" == sha256:* ]]
+            sed -i -E "s#^(.*(image|value): )${image}[:@][^[:space:]]*#\1${image}:main@${digest}#" deploy/operator.yaml
+            grep -qF "${image}:main@${digest}" deploy/operator.yaml
+          done
           if git diff --quiet -- deploy/operator.yaml; then
-            echo "Operator digest already current; nothing to commit."
+            echo "Digests already current; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add deploy/operator.yaml
-          git commit -m "ci: pin operator image to ${DIGEST} [skip ci]"
+          git commit -am "ci: pin images published from ${GITHUB_SHA::7} [skip ci]"
           git push origin HEAD:main
