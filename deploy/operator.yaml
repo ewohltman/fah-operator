@@ -56,7 +56,7 @@ spec:
           # is advisory (readability + lets Renovate/Dependabot track updates);
           # the digest is what actually pins the image. `images.yml` updates both
           # this digest and FAH_CLIENT_IMAGE below after each publish.
-          image: ghcr.io/ewohltman/fah-operator:main@sha256:07077da4ddf1e1d522c328c6e483c3e62a2a42fb4efae99cd3137222c9803363
+          image: ghcr.io/ewohltman/fah-operator:main@sha256:84e146ea8a06ce05339f294a2686d5d4f605cad04088c1a7698e15326e31ee25
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME
@@ -70,7 +70,7 @@ spec:
             # Default client image. Pinned so that a new client build changes the
             # DaemonSet and rolls out; `:latest` left stale clients running.
             - name: FAH_CLIENT_IMAGE
-              value: ghcr.io/ewohltman/fah-client:main@sha256:a9afbfe29b7dcf425467e0196db556cc5a7acad78b1c44351d04aa7652e618ce
+              value: ghcr.io/ewohltman/fah-client:main@sha256:bed10781b4583572da273f3fc4737e6e30baa259479c1eef92495ec5ba4d6b2c
           resources:
             requests:
               cpu: 50m
